@@ -1,0 +1,72 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+
+const app = express();
+const server = http.createServer(app);
+const io = new Server(server);
+
+// 정적 파일 제공 (public 폴더 안에 HTML, JS 등을 위치시키면 됩니다)
+app.use(express.static('public'));
+
+let players = {};
+
+io.on('connection', (socket) => {
+    console.log(`플레이어 접속: ${socket.id}`);
+
+    // 기본 플레이어 정보 초기화
+    players[socket.id] = { x: 240, y: 400, selectedShip: 0, room: 'default' };
+
+    // 🔑 방 입장 처리 (최대 6명 제한)
+    socket.on('joinRoom', (roomCode) => {
+        let roomClients = io.sockets.adapter.rooms.get(roomCode);
+        let currentCount = roomClients ? roomClients.size : 0;
+
+        if (currentCount >= 6) {
+            socket.emit('roomFull');
+            return;
+        }
+
+        socket.leave(players[socket.id].room);
+        socket.join(roomCode);
+        players[socket.id].room = roomCode;
+        console.log(`플레이어 ${socket.id} 가 방 [${roomCode}] 에 입장했습니다. (현재 인원: ${currentCount + 1}/6)`);
+        
+        // 방 안의 다른 유저들에게 입장 알림
+        io.to(roomCode).emit('updateRoomPlayers', players);
+    });
+
+    // 🌐 같은 방 유저들에게만 위치 동기화 (최대 6인)
+    socket.on('playerMovement', (data) => {
+        if (players[socket.id]) {
+            players[socket.id].x = data.x;
+            players[socket.id].y = data.y;
+            players[socket.id].selectedShip = data.selectedShip;
+            socket.to(data.room).emit('playerMoved', { 
+                id: socket.id, 
+                x: data.x, 
+                y: data.y, 
+                selectedShip: data.selectedShip 
+            });
+        }
+    });
+
+    // 💬 실시간 채팅 브로드캐스트 (같은 방 내부)
+    socket.on('chatMessage', (data) => {
+        io.to(data.room).emit('chatMessage', { id: data.id, message: data.message });
+    });
+
+    socket.on('disconnect', () => {
+        let roomCode = players[socket.id]?.room;
+        delete players[socket.id];
+        io.emit('disconnectPlayer', socket.id);
+        if (roomCode) {
+            io.to(roomCode).emit('updateRoomPlayers', players);
+        }
+        console.log(`플레이어 퇴장: ${socket.id}`);
+    });
+});
+
+server.listen(3000, () => { 
+    console.log("🚀 서버가 3000번 포트에서 실행 중입니다."); 
+});
